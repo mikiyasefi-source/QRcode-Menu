@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Meskerem Hotel Room Dining",
+    "slug": "meskerem-hotel-room-dining",
+    "version": "1.0.0",
+    "orientation": "default",
+    "scheme": "meskeremhotel",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "backgroundColor": "#080808",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.meskeremhotel.roomdining"
+    },
+    "android": {
+      "package": "com.meskeremhotel.roomdining",
+      "adaptiveIcon": {
+        "backgroundColor": "#080808"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-asset"
+    ]
+  }
+}
