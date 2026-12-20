@@ -303,57 +303,47 @@ const IS_SUPABASE_CONFIGURED =
   SUPABASE_ANON_KEY.length > 20;
 
 const memoryAuthFallback = new Map<string, string>();
+const webAuthFallbackKeys = new Set<string>();
 const webAuthStorage = {
   getItem: (key: string): string | null => {
-    try {
-      if (typeof window !== 'undefined') {
-        const fromLocal = window.localStorage?.getItem(key) ?? null;
-        if (fromLocal !== null) return fromLocal;
-        const fromSession = window.sessionStorage?.getItem(key) ?? null;
-        if (fromSession !== null) return fromSession;
+    if (typeof window !== 'undefined') {
+      if (webAuthFallbackKeys.has(key)) {
+        try { return window.sessionStorage.getItem(key) ?? memoryAuthFallback.get(key) ?? null; } catch { return memoryAuthFallback.get(key) ?? null; }
       }
-    } catch {
-      // ignore web storage errors
+      try {
+        const value = window.localStorage.getItem(key);
+        // localStorage is shared by tabs. A missing value means signed out,
+        // not permission to resurrect a revoked token from sessionStorage.
+        try { window.sessionStorage.removeItem(key); } catch { /* unavailable */ }
+        if (value === null) memoryAuthFallback.delete(key);
+        else memoryAuthFallback.set(key, value);
+        return value;
+      } catch {
+        // Use tab storage only when persistent storage really is unavailable.
+        try { return window.sessionStorage.getItem(key) ?? memoryAuthFallback.get(key) ?? null; } catch { /* unavailable */ }
+      }
     }
     return memoryAuthFallback.get(key) ?? null;
   },
   setItem: (key: string, value: string): void => {
     memoryAuthFallback.set(key, value);
+    if (typeof window === 'undefined') return;
     try {
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage?.setItem(key, value);
-        } catch {
-          // ignore localStorage quota errors
-        }
-        try {
-          window.sessionStorage?.setItem(key, value);
-        } catch {
-          // ignore sessionStorage quota errors
-        }
-      }
+      window.localStorage.setItem(key, value);
+      webAuthFallbackKeys.delete(key);
+      try { window.sessionStorage.removeItem(key); } catch { /* unavailable */ }
+      return;
     } catch {
-      // ignore web storage errors
+      webAuthFallbackKeys.add(key);
+      try { window.sessionStorage.setItem(key, value); } catch { /* memory fallback */ }
     }
   },
   removeItem: (key: string): void => {
     memoryAuthFallback.delete(key);
-    try {
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage?.removeItem(key);
-        } catch {
-          // ignore
-        }
-        try {
-          window.sessionStorage?.removeItem(key);
-        } catch {
-          // ignore
-        }
-      }
-    } catch {
-      // ignore web storage errors
-    }
+    webAuthFallbackKeys.delete(key);
+    if (typeof window === 'undefined') return;
+    try { window.localStorage.removeItem(key); } catch { /* unavailable */ }
+    try { window.sessionStorage.removeItem(key); } catch { /* unavailable */ }
   },
 };
 
@@ -3619,7 +3609,16 @@ function Aeris3DScreen({
   onNextExperience: () => void;
   onEnterHotel: () => void;
 }) {
-  const { width, height } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const [stageDims, setStageDims] = useState<{ width: number; height: number } | null>(null);
+  const width = stageDims?.width ?? windowWidth;
+  const height = stageDims?.height ?? windowHeight;
+  const handleStageLayout = useCallback((event: { nativeEvent: { layout: { width: number; height: number } } }) => {
+    const next = event.nativeEvent.layout;
+    if (next.width > 0 && next.height > 0) {
+      setStageDims((previous) => previous?.width === next.width && previous?.height === next.height ? previous : { width: next.width, height: next.height });
+    }
+  }, []);
   const isSmall = width < 820;
 
   const hostRef = useRef<View | null>(null);
@@ -4387,7 +4386,7 @@ function Aeris3DScreen({
 
   if (Platform.OS === 'web') {
     return (
-      <View style={{ flex: 1, backgroundColor: '#0d1936', overflow: 'hidden' }}>
+      <View onLayout={handleStageLayout} style={{ flex: 1, minHeight: 0, backgroundColor: '#0d1936', overflow: 'hidden' }}>
         <View ref={hostRef} style={{ flex: 1, width: '100%', height: '100%' }} />
       </View>
     );
@@ -4415,7 +4414,8 @@ function Aeris3DScreen({
 
   return (
     <View
-      style={{ flex: 1, backgroundColor: '#0d1936', overflow: 'hidden' }}
+      onLayout={handleStageLayout}
+      style={{ flex: 1, minHeight: 0, backgroundColor: '#0d1936', overflow: 'hidden' }}
       {...panResponder.panHandlers}
     >
       {nativeLayerStates.map((ls) => {
@@ -5978,7 +5978,7 @@ function GelatoLab3DScreen({
       style={{ flex: 1, backgroundColor: '#110E09' }}
       onLayout={(e) => {
         const { width, height } = e.nativeEvent.layout;
-        if (width > 0 && height > 0) setContainerDims({ w: width, h: height });
+        if (width > 0 && height > 0) setContainerDims((previous) => previous?.w === width && previous?.h === height ? previous : { w: width, h: height });
       }}
     >
       <ScrollView
@@ -6393,6 +6393,18 @@ export default function MeskeremHotelApp() {
   const { width, height } = useWindowDimensions();
   const isDesktop = width >= 1024;
   const isTablet = width >= 720 && width < 1024;
+  const [webViewportHeight, setWebViewportHeight] = useState<number | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const updateViewport = () => setWebViewportHeight(window.visualViewport?.height ?? window.innerHeight);
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+    };
+  }, []);
 
   const initialChapaReturnInfo = (() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') {
@@ -6440,6 +6452,9 @@ export default function MeskeremHotelApp() {
       const fastStyle = document.createElement('style');
       fastStyle.id = 'mh-fast-tap-css';
       fastStyle.textContent = `
+        html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+        #root, #__next { height: 100%; min-height: 0; }
+        #mh-guest-bottom-navigation { padding-bottom: env(safe-area-inset-bottom, 0px); }
         [role="button"], [role="switch"], button, input[type="checkbox"] {
           touch-action: manipulation !important;
           -webkit-tap-highlight-color: transparent !important;
@@ -6567,6 +6582,8 @@ export default function MeskeremHotelApp() {
   activeStaffRef.current = activeStaff;
   const staffLogoutRequestedRef = useRef(false);
   const staffLoginInFlightRef = useRef(false);
+  const staffLogoutInFlightRef = useRef(false);
+  const staffSignInPromiseRef = useRef<Promise<unknown> | null>(null);
   const staffAuthOperationRef = useRef(0);
   const staffRefreshPromiseRef = useRef<Promise<Session | null> | null>(null);
   const staffVerifyPromiseRef = useRef<Map<string, Promise<StaffProfile | null>>>(new Map());
@@ -8280,13 +8297,16 @@ export default function MeskeremHotelApp() {
   }, []);
 
   const refreshStaffAuthSession = useCallback(async (): Promise<Session | null> => {
-    if (!supabase || staffLogoutRequestedRef.current) return null;
+    if (!supabase || staffLogoutRequestedRef.current || staffLoginInFlightRef.current) return null;
+    const operation = staffAuthOperationRef.current;
+    const isCurrentOperation = () => operation === staffAuthOperationRef.current && !staffLogoutRequestedRef.current && !staffLoginInFlightRef.current;
     if (staffRefreshPromiseRef.current) {
       return staffRefreshPromiseRef.current;
     }
     const task = (async (): Promise<Session | null> => {
       try {
         const { data: latestData } = await supabase.auth.getSession();
+        if (!isCurrentOperation()) return null;
         const latestSess = latestData.session;
         const latestExpMs = (latestSess?.expires_at ?? 0) * 1000;
         if (latestSess?.access_token && (latestExpMs === 0 || latestExpMs - Date.now() > 120000)) {
@@ -8295,12 +8315,14 @@ export default function MeskeremHotelApp() {
           return latestSess;
         }
         const { data: refData, error: refErr } = await supabase.auth.refreshSession();
+        if (!isCurrentOperation()) return null;
         if (!refErr && refData.session) {
           sessionRef.current = refData.session;
           setSession(refData.session);
           return refData.session;
         }
         const { data: recheckData } = await supabase.auth.getSession();
+        if (!isCurrentOperation()) return null;
         if (recheckData.session?.access_token) {
           sessionRef.current = recheckData.session;
           setSession(recheckData.session);
@@ -8310,7 +8332,7 @@ export default function MeskeremHotelApp() {
       } catch {
         return null;
       } finally {
-        staffRefreshPromiseRef.current = null;
+        if (operation === staffAuthOperationRef.current) staffRefreshPromiseRef.current = null;
       }
     })();
     staffRefreshPromiseRef.current = task;
@@ -8326,7 +8348,10 @@ export default function MeskeremHotelApp() {
         return current;
       }
 
-      const verifyKey = requiredRole ?? 'any';
+      if (staffLogoutRequestedRef.current || staffLoginInFlightRef.current) return null;
+      const operation = staffAuthOperationRef.current;
+      const isCurrentOperation = () => operation === staffAuthOperationRef.current && !staffLogoutRequestedRef.current && !staffLoginInFlightRef.current;
+      const verifyKey = `${operation}:${requiredRole ?? 'any'}`;
       const existingVerify = staffVerifyPromiseRef.current.get(verifyKey);
       if (existingVerify) {
         return existingVerify;
@@ -8335,6 +8360,7 @@ export default function MeskeremHotelApp() {
       const verifyTask = (async (): Promise<StaffProfile | null> => {
         try {
           const { data: curData } = await supabase.auth.getSession();
+          if (!isCurrentOperation()) return null;
           let activeSess = curData.session;
           const expiresAtMs = (activeSess?.expires_at ?? 0) * 1000;
           const needsRefresh =
@@ -8343,26 +8369,27 @@ export default function MeskeremHotelApp() {
 
           if (needsRefresh) {
             const refreshedSess = await refreshStaffAuthSession();
+            if (!isCurrentOperation()) return null;
             if (refreshedSess) {
               activeSess = refreshedSess;
             }
           }
 
-          if (!activeSess?.user || staffLogoutRequestedRef.current) {
+          if (!activeSess?.user || !isCurrentOperation()) {
             // Preserve active staff screen/context if logout was not requested.
             return null;
           }
 
-          const cachedStaff = activeStaffRef.current;
-          const hasMatchingCachedStaff = Boolean(cachedStaff && cachedStaff.id === activeSess.user.id && cachedStaff.active);
-
-          const { data: verifiedUser, error: userError } = await supabase.auth.getUser();
+          const { data: verifiedUser, error: userError } = await supabase.auth.getUser(activeSess.access_token);
+          if (!isCurrentOperation()) return null;
           if (userError || verifiedUser.user?.id !== activeSess.user.id) {
             const errMsg = userError?.message ?? '';
             if (/jwt|token|expired|401|unauthorized/i.test(errMsg)) {
               const retriedSess = await refreshStaffAuthSession();
+              if (!isCurrentOperation()) return null;
               if (retriedSess?.user) {
-                const { data: retryUser, error: retryErr } = await supabase.auth.getUser();
+                const { data: retryUser, error: retryErr } = await supabase.auth.getUser(retriedSess.access_token);
+                if (!isCurrentOperation()) return null;
                 if (!retryErr && retryUser.user?.id === retriedSess.user.id) {
                   activeSess = retriedSess;
                 } else {
@@ -8371,7 +8398,7 @@ export default function MeskeremHotelApp() {
               } else {
                 return null;
               }
-            } else if (!hasMatchingCachedStaff) {
+            } else {
               return null;
             }
           }
@@ -8386,15 +8413,21 @@ export default function MeskeremHotelApp() {
               .select('*')
               .eq('id', activeSess.user.id)
               .single();
+            if (!isCurrentOperation()) return null;
             if (profErr || !fetchedProf) {
               return null;
             }
             prof = fetchedProf as StaffProfile;
           }
 
+          if (!isCurrentOperation()) return null;
           if (!prof.active) {
             staffLogoutRequestedRef.current = true;
-            await supabase.auth.signOut({ scope: 'local' });
+            staffLogoutInFlightRef.current = true;
+            try { await supabase.auth.signOut({ scope: 'local' }); } finally { staffLogoutInFlightRef.current = false; }
+            if (operation !== staffAuthOperationRef.current) return null;
+            sessionRef.current = null;
+            setSession(null);
             activeStaffRef.current = null;
             deviceStaffLockRef.current = null;
             setActiveStaff(null);
@@ -9035,7 +9068,8 @@ if (ordersRes.error) {
       if (profileError || !prof) return;
       if (!prof.active) {
         staffLogoutRequestedRef.current = true;
-        await supabase.auth.signOut({ scope: 'local' });
+        staffLogoutInFlightRef.current = true;
+        try { await supabase.auth.signOut({ scope: 'local' }); } finally { staffLogoutInFlightRef.current = false; }
         return;
       }
       const staffProf = prof as StaffProfile;
@@ -9652,10 +9686,12 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
   // Staff Auth & RBAC (Allows Guest+Manager OR Guest+Kitchen; blocks Kitchen+Manager on 1 device)
   // --------------------------------------------------------------------------
   const handleStaffLogin = async (requiredRole: StaffRole) => {
-    if (staffLoginInFlightRef.current) return;
+    if (staffLoginInFlightRef.current || staffLogoutInFlightRef.current) return;
     staffLoginInFlightRef.current = true;
     staffAuthOperationRef.current += 1;
     const operation = staffAuthOperationRef.current;
+    staffRefreshPromiseRef.current = null;
+    staffVerifyPromiseRef.current.clear();
     staffLogoutRequestedRef.current = false;
     setAuthError(null);
     setAuthLoading(true);
@@ -9686,12 +9722,14 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
 
       if (supabase) {
         const { data: preSess } = await supabase.auth.getSession();
+        if (operation !== staffAuthOperationRef.current || staffLogoutRequestedRef.current) return;
         if (preSess.session?.user) {
           const { data: preProf } = await supabase
             .from('profiles')
             .select('id, email, full_name, role, active')
             .eq('id', preSess.session.user.id)
             .maybeSingle();
+          if (operation !== staffAuthOperationRef.current || staffLogoutRequestedRef.current) return;
           if (preProf && preProf.active && preProf.role !== requiredRole) {
             const preLabel = preProf.role === 'manager' ? 'Hotel Manager' : 'Kitchen Staff';
             throw new Error(
@@ -9700,10 +9738,14 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
           }
         }
 
-        const { data, error } = await supabase.auth.signInWithPassword({
+        if (operation !== staffAuthOperationRef.current || staffLogoutRequestedRef.current) return;
+        const signInTask = supabase.auth.signInWithPassword({
           email,
           password: loginPassword,
         });
+        staffSignInPromiseRef.current = signInTask;
+        const { data, error } = await signInTask;
+        if (staffSignInPromiseRef.current === signInTask) staffSignInPromiseRef.current = null;
         if (operation !== staffAuthOperationRef.current || staffLogoutRequestedRef.current) return;
         if (error || !data.user || !data.session) {
           throw new Error(error?.message ?? 'Invalid credentials.');
@@ -9797,17 +9839,29 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
       if (requiredRole === 'kitchen') setKitchenScreen('dashboard');
       else setManagerScreen('dashboard');
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Login failed.');
+      if (operation === staffAuthOperationRef.current || staffLogoutRequestedRef.current) {
+        setAuthError(err instanceof Error ? err.message : 'Login failed.');
+      }
     } finally {
-      staffLoginInFlightRef.current = false;
-      setAuthLoading(false);
+      if (operation === staffAuthOperationRef.current || staffLogoutRequestedRef.current) {
+        staffLoginInFlightRef.current = false;
+        setAuthLoading(false);
+      }
     }
   };
 
   const handleStaffLogout = async () => {
+    if (staffLogoutInFlightRef.current) return;
+    staffLogoutInFlightRef.current = true;
     staffAuthOperationRef.current += 1;
+    staffRefreshPromiseRef.current = null;
+    staffVerifyPromiseRef.current.clear();
     staffLogoutRequestedRef.current = true;
     if (supabase) {
+      // Let an already-started sign-in settle before clearing this device.
+      // Otherwise its late response can persist a session after Logout.
+      try { await staffSignInPromiseRef.current; } catch { /* login failed */ }
+      staffSignInPromiseRef.current = null;
       try { await supabase.auth.signOut({ scope: 'local' }); } catch { /* clear local UI below */ }
     }
     await safeRemoveItem(STORAGE_DEVICE_STAFF_LOCK_KEY);
@@ -9825,6 +9879,9 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
       kind: 'STAFF_LOCK_CHANGED',
       createdAt: new Date().toISOString(),
     });
+    staffLoginInFlightRef.current = false;
+    staffLogoutInFlightRef.current = false;
+    setAuthLoading(false);
   };
 
   // --------------------------------------------------------------------------
@@ -11098,7 +11155,7 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
     const renderPhoneBottomNav = () => effectiveScreen === 'categories' ? (
       <View style={styles.exploreBottomNav}>
         <Pressable style={styles.exploreNavItem} onPress={() => setCustomerScreen(selectedRoom ? 'menu_home' : 'qr_scanner')}><HomeNavSvg size={22} color="#9A9A9F" /><Text style={styles.exploreNavLabel}>Home</Text></Pressable>
-        <Pressable style={styles.exploreNavItem} onPress={() => { setSearchQuery(''); setMenuSearchOpen(false); setMenuCategoryDetailOpen(false); }}><UtensilsNavSvg size={22} color="#D4AF45" /><Text style={[styles.exploreNavLabel, { color: '#D4AF45' }]}>Menu</Text></Pressable>
+        <Pressable style={styles.exploreNavItem} onPress={() => { setSearchQuery(''); setMenuSearchOpen(false); setSelectedCategoryId('ALL'); setMenuCategoryDetailOpen(false); }}><UtensilsNavSvg size={22} color="#D4AF45" /><Text style={[styles.exploreNavLabel, { color: '#D4AF45' }]}>Menu</Text></Pressable>
         <Pressable style={styles.exploreNavItem} onPress={() => setCustomerScreen('tracking')}><OrdersNavSvg size={22} color="#9A9A9F" /><Text style={styles.exploreNavLabel}>Orders</Text></Pressable>
         <Pressable style={styles.exploreNavItem} onPress={() => setCustomerScreen('cart')}><UiCartSvg size={22} color="#9A9A9F" /><Text style={styles.exploreNavLabel}>Cart</Text></Pressable>
       </View>
@@ -11122,15 +11179,18 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
           <Pressable
             style={styles.culinaryNavItem}
             onPress={() => {
+  setSearchQuery('');
+  setMenuSearchOpen(false);
+  setSelectedCategoryId('ALL');
   setMenuCategoryDetailOpen(false);
-  setCustomerScreen(selectedRoom ? 'menu_home' : 'qr_scanner');
+  setCustomerScreen(selectedRoom ? 'categories' : 'qr_scanner');
 }}
           >
            <UtensilsNavSvg
   size={19}
-  color={effectiveScreen === 'menu_home' ? '#F7C844' : '#CBD5E1'}
+  color={effectiveScreen === 'categories' ? '#F7C844' : '#CBD5E1'}
 />
-<Text style={[styles.culinaryNavLabel, effectiveScreen === 'menu_home' && { color: '#F7C844' }]}>
+<Text style={[styles.culinaryNavLabel, effectiveScreen === 'categories' && { color: '#F7C844' }]}>
   Menu
 </Text>
           </Pressable>
@@ -11261,7 +11321,7 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
               </View>
             </View>
           )}
-          <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.phoneScrollContent, { flexGrow: 1 }, effectiveScreen === 'categories' && { paddingBottom: 0 }]}>
+          <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.phoneScrollContent, { flexGrow: 1 }, (effectiveScreen === 'splash' || effectiveScreen === 'manual_room') && { paddingBottom: 28 }]}>
 
             {/* Screen 1: Welcome / Splash */}
             {effectiveScreen === 'splash' && (
@@ -13125,7 +13185,11 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
             </View>
           )}
 
-          {effectiveScreen !== 'splash' && effectiveScreen !== 'manual_room' && renderPhoneBottomNav()}
+          {effectiveScreen !== 'splash' && effectiveScreen !== 'manual_room' && (
+            <View nativeID="mh-guest-bottom-navigation" style={[styles.guestBottomNavFixed, { backgroundColor: effectiveScreen === 'categories' ? '#0E0E10' : '#0B1736' }]}>
+              {renderPhoneBottomNav()}
+            </View>
+          )}
         </View>
       </View>
     );
@@ -13144,6 +13208,7 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
     if (!activeStaff || activeStaff.role !== 'kitchen' || kitchenScreen === 'login') {
       const blockedByManagerOnDevice = activeStaff?.active ? activeStaff.role === 'manager' : (!supabase && deviceStaffLock?.role === 'manager');
       return (
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
         <View style={[ks.loginShell, !isDesktop && { flexDirection: 'column' }]}>
           <View style={[ks.loginHero, !isDesktop && { minHeight: 240, flex: 0 }]}>
             <Image source={{ uri: KITCHEN_LOGIN_IMAGE }} style={StyleSheet.absoluteFillObject} resizeMode="cover" />
@@ -13153,8 +13218,8 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
               <Text style={[ks.loginHeroTitle, !isDesktop && { fontSize: 26 }]}>Meskerem Culinary Command</Text>
             </View>
           </View>
-          <View style={ks.loginPane}>
-            <View style={ks.loginCard}>
+          <View style={[ks.loginPane, !isDesktop && { flex: 0, padding: 16 }]}>
+            <View style={[ks.loginCard, !isDesktop && { paddingHorizontal: 20, paddingVertical: 24 }]}>
               <View style={{ alignItems: 'center' }}>
                 <LotusEmblem size={50} />
                 <Text style={ks.loginBrand}>MESKEREM HOTEL</Text>
@@ -13230,6 +13295,7 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
             </View>
           </View>
         </View>
+        </ScrollView>
       );
     }
 
@@ -13637,6 +13703,7 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
     if (!activeStaff || activeStaff.role !== 'manager' || managerScreen === 'login') {
       const blockedByKitchenOnDevice = activeStaff?.active ? activeStaff.role === 'kitchen' : (!supabase && deviceStaffLock?.role === 'kitchen');
       return (
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1 }}>
         <View style={[ms.loginShell, !isDesktop && { flexDirection: 'column' }]}>
           <View style={[ms.loginHero, !isDesktop && { minHeight: 240, flex: 0 }]}>
             <Image
@@ -13651,8 +13718,8 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
               <Text style={ms.loginHeroSub}>Menu, rooms, staff and sales in one place.</Text>
             </View>
           </View>
-          <View style={ms.loginPane}>
-            <View style={ms.loginCard}>
+          <View style={[ms.loginPane, !isDesktop && { flex: 0, padding: 16 }]}>
+            <View style={[ms.loginCard, !isDesktop && { paddingHorizontal: 20, paddingVertical: 24 }]}>
               <View style={ms.loginBrandRow}>
                 <MeskeremLogoBadge size={42} />
                 <View>
@@ -13735,6 +13802,7 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
             </View>
           </View>
         </View>
+        </ScrollView>
       );
     }
 
@@ -14859,10 +14927,10 @@ if (res.existing_pending && typeof res.checkout_url === 'string') {
   // 13. ROOT RENDER
   // ==========================================================================
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView style={[styles.root, Platform.OS === 'web' && { height: webViewportHeight ?? height, flex: undefined }]}>
       <StatusBar style="light" />
       {renderPortalHeader()}
-      <View style={{ flex: 1, position: 'relative' }}>
+      <View style={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative', overflow: 'hidden' }}>
         {!showWelcomeSplash && portal === 'aeris_3d' && (
           <Aeris3DScreen
             onNextExperience={() => setPortal('gelato_3d')}
@@ -14981,7 +15049,8 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     width: '100%',
-    minHeight: Platform.OS === 'web' ? ('100vh' as unknown as number) : undefined,
+    minHeight: 0,
+    overflow: 'hidden',
     backgroundColor: THEME.bg,
   },
   topPortalBar: {
@@ -14996,15 +15065,18 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
     zIndex: 30,
+    flexShrink: 0,
   },
   rowCenter: { flexDirection: 'row', alignItems: 'center' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   brandWordmark: { color: THEME.gold, fontSize: 15, fontWeight: '900', letterSpacing: 1.4 },
   brandSub: { color: THEME.muted, fontSize: 10 },
-  portalTabs: { flexDirection: 'row', gap: 6 },
+  portalTabs: { flexDirection: 'row', flexWrap: 'wrap', flexShrink: 1, maxWidth: '100%', gap: 6 },
   portalTabBtn: {
     paddingHorizontal: 10,
     paddingVertical: 6,
+    minHeight: 32,
+    justifyContent: 'center',
     borderRadius: 999,
     borderWidth: 1,
     borderColor: THEME.border,
@@ -15027,7 +15099,8 @@ const styles = StyleSheet.create({
     borderColor: THEME.borderStrong,
     overflow: 'hidden',
   },
-  phoneScrollContent: { paddingBottom: 28 },
+  phoneScrollContent: { paddingBottom: 112 },
+  guestBottomNavFixed: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 40, elevation: 12 },
 
   menuTopBar: {
     flexDirection: 'row',
