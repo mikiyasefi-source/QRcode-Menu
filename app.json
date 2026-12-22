@@ -1,10 +1,11 @@
+
 {
   "expo": {
-    "name": "Meskerem Hotel Room Dining",
-    "slug": "meskerem-hotel-room-dining",
+    "name": "Gozamn Hotel",
+    "slug": "gozamn-hotel",
     "version": "1.0.0",
     "orientation": "default",
-    "scheme": "meskeremhotel",
+    "scheme": "gozamnhotel",
     "userInterfaceStyle": "dark",
     "splash": {
       "backgroundColor": "#080808",
@@ -12,10 +13,10 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.meskeremhotel.roomdining"
+      "bundleIdentifier": "com.gozamnhotel.roomdining"
     },
     "android": {
-      "package": "com.meskeremhotel.roomdining",
+      "package": "com.gozamnhotel.roomdining",
       "adaptiveIcon": {
         "backgroundColor": "#080808"
       }
